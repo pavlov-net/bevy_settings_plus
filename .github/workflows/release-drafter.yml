@@ -66,18 +66,22 @@ jobs:
           private-key: ${{ secrets.RELEASE_DRAFTER_PRIVATE_KEY }}
           permission-contents: write
 
-      - name: Commit changes
+      - name: Commit the version
         env:
-          PUSH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           VERSION: ${{ steps.drafter.outputs.resolved_version }}
+        # GitHub signs a commit that an app makes through the API. This app also bypasses the
+        # default branch's ruleset.
         run: |
-          paths=(Cargo.toml Cargo.lock)
-          if ! git diff --quiet -- "${paths[@]}"; then
-            git config --global user.name "pavlov-net-release-drafter[bot]"
-            git config --global user.email "349057244+pavlov-net-release-drafter[bot]@users.noreply.github.com"
-            git add -- "${paths[@]}"
-            git commit -m "Bump version to ${VERSION} [skip ci]"
-            # The app token bypasses the default-branch ruleset; hand it to git only for this push.
-            git -c credential.helper= -c credential.https://github.com.helper= \
-                -c credential.helper='!f() { echo username=x-access-token; echo "password=$PUSH_TOKEN"; }; f' push
+          if ! git diff --quiet -- Cargo.toml Cargo.lock; then
+            gh api graphql --silent \
+              -f query='mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { clientMutationId } }' \
+              -f 'input[branch][repositoryNameWithOwner]'="$GITHUB_REPOSITORY" \
+              -f 'input[branch][branchName]'="$GITHUB_REF_NAME" \
+              -f 'input[expectedHeadOid]'="$(git rev-parse HEAD)" \
+              -f 'input[message][headline]'="Bump version to $VERSION [skip ci]" \
+              -F 'input[fileChanges][additions][][path]'=Cargo.toml \
+              -F 'input[fileChanges][additions][][contents]=@'<(base64 -w0 Cargo.toml) \
+              -F 'input[fileChanges][additions][][path]'=Cargo.lock \
+              -F 'input[fileChanges][additions][][contents]=@'<(base64 -w0 Cargo.lock)
           fi
